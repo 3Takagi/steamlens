@@ -36,18 +36,27 @@ jobs:
       - name: Install analysis dependencies
         run: python -m pip install -r requirements-cloud.txt
 
+      - name: Test collector compatibility
+        run: python -m unittest discover -s tests -v
+
       - name: Collect current Steam reviews
+        env:
+          PYTHONUNBUFFERED: "1"
         run: python scripts/collect.py
+
 
       - name: Validate collected dataset
         run: |
           python - <<'PY'
           import json
           from pathlib import Path
+          import sys
+          sys.path.insert(0, "scripts")
+          from collect import GAMES
 
           data = json.loads(Path("data/steam-reviews.json").read_text(encoding="utf-8"))
           games = data.get("games", [])
-          assert len(games) == 4, f"Expected 4 games, got {len(games)}"
+          assert {game['app_id'] for game in games} == {game['app_id'] for game in GAMES}, "Collected game IDs differ from configuration"
           for game in games:
               count = len(game.get("reviews", []))
               assert count >= 450, f"{game.get('name')}: only {count} reviews"
@@ -69,6 +78,7 @@ jobs:
             exit 0
           fi
           git commit -m "chore(data): refresh Steam reviews"
+          git pull --rebase origin main
           git push
 
       - name: Prepare refreshed static site

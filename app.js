@@ -93,12 +93,13 @@ function trendBuckets(reviews) {
 
 function renderTrend() {
   const history=(state.data.snapshots||[]).map(snapshot=>({snapshot,data:snapshot.games?.[String(state.game.app_id)]})).filter(item=>item.data);
-  const hasHistory=history.length>=7;
-  const recentHistory=history.slice(-30);
+  const cutoff=new Date(state.data.generated_at); cutoff.setUTCDate(cutoff.getUTCDate()-29);
+  const recentHistory=history.filter(item=>item.snapshot.date>=cutoff.toISOString().slice(0,10)).slice(-30);
+  const hasHistory=recentHistory.length>=7;
   const buckets = hasHistory ? recentHistory.map(item=>({label:item.snapshot.date.slice(5),rate:item.data.positive_rate,count:item.data.sample_count})) : trendBuckets(state.game.reviews);
   const usesBatches=!hasHistory && buckets[0]?.label.startsWith("批次");
   $("#trend-title").textContent=hasHistory?"近 30 日口碑快照":usesBatches?"近期评论批次趋势":"评论发布时间趋势";
-  $("#trend-note").textContent=hasHistory?`${recentHistory.length} 个采集日 · 每日自动更新`:usesBatches?`${buckets.length} 个等量时间批次 · 快照已积累 ${history.length}/7 天`:`覆盖 ${buckets.length} 个发布日期 · 快照已积累 ${history.length}/7 天`;
+  $("#trend-note").textContent=hasHistory?`${recentHistory.length} 个采集日 · 每日自动更新`:usesBatches?`${buckets.length} 个等量时间批次 · 近30日快照 ${recentHistory.length}/7 天`:`覆盖 ${buckets.length} 个发布日期 · 近30日快照 ${recentHistory.length}/7 天`;
   const w=760,h=220,pad=28;
   const x = (i) => pad + i * ((w-pad*2)/Math.max(1,buckets.length-1)); const y = (rate) => h-pad-rate*(h-pad*2);
   const points = buckets.map((b,i) => `${x(i)},${y(b.rate)}`).join(" ");
@@ -213,7 +214,7 @@ async function init() {
   ]);
   if(!dataResponse.ok) throw new Error("无法读取评论数据"); if(!analysisResponse.ok) throw new Error("无法读取模型分析结果，请先运行 run-analysis.bat");
   state.data=await dataResponse.json(); state.analysis=await analysisResponse.json(); state.data.games.forEach(enrichGame);
-  $("#generated-at").textContent=`数据更新 ${new Date(state.data.generated_at).toLocaleDateString("zh-CN")}`; $("#hero-description").textContent=`四款游戏、${state.data.games.reduce((sum,g)=>sum+g.reviews.length,0).toLocaleString()} 条公开评论的近期多语言口碑快照。`;
+  $("#generated-at").textContent=`数据更新 ${new Date(state.data.generated_at).toLocaleDateString("zh-CN")}`; $("#hero-description").textContent=`${state.data.games.length} 款游戏、${state.data.games.reduce((sum,g)=>sum+g.reviews.length,0).toLocaleString()} 条公开评论的近期多语言口碑快照。`;
   renderQuality(); renderModel(); selectGame(0);
 }
 

@@ -4,7 +4,8 @@ import json
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+import urllib.error
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 
@@ -15,6 +16,7 @@ TARGET_COUNT = 500
 STORE_PATH = DATA_DIR / "review-store.json"
 SNAPSHOT_PATH = DATA_DIR / "snapshots.json"
 PUBLIC_DATA_PATH = ROOT / "public-data" / "steam-reviews.json"
+REVIEWS_API = "https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/"
 
 TOPIC_RULES = [
     {"id": "performance", "name": "性能与优化", "description": "帧率、卡顿、显存、CPU/GPU 占用与硬件适配问题。", "words": ["performance", "fps", "frame rate", "stutter", "lag", "optimization", "optimiz", "crash", "性能", "优化", "帧", "卡顿", "闪退", "崩溃", "显存", "cpu", "gpu", "フレーム", "最適化", "クラッシュ", "성능", "프레임"]},
@@ -27,6 +29,24 @@ TOPIC_RULES = [
 ]
 
 GAMES = [
+    {
+        "app_id": 2358720,
+        "slug": "black-myth-wukong",
+        "name": "Black Myth: Wukong",
+        "name_zh": "黑神话：悟空",
+        "accent": "#e7b56b",
+        "released": "2024-08-20",
+        "focus": "动作战斗、难度设计与性能体验",
+    },
+    {
+        "app_id": 1687950,
+        "slug": "persona-5-royal",
+        "name": "Persona 5 Royal",
+        "name_zh": "女神异闻录5 皇家版",
+        "accent": "#ff596f",
+        "released": "2022-10-21",
+        "focus": "剧情节奏、回合制战斗与移植体验",
+    },
     {
         "app_id": 2246340,
         "slug": "monster-hunter-wilds",
@@ -74,8 +94,20 @@ def request_json(url: str) -> dict:
             "Accept": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=25) as response:
-        return json.loads(response.read().decode("utf-8"))
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                if "json" not in response.headers.get("Content-Type", ""):
+                    raise ValueError(f"Expected JSON, got {response.headers.get('Content-Type')} from {response.geturl()}")
+                payload = json.loads(response.read().decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("Steam returned a non-object response")
+            return payload
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            if attempt == 3:
+                raise RuntimeError(f"Steam request failed after 4 attempts: {exc}") from exc
+            time.sleep(2 ** (attempt + 1))
+    raise RuntimeError("Steam request did not complete")
 
 
 def load_json(path: Path, default: dict) -> dict:
@@ -89,11 +121,13 @@ def load_json(path: Path, default: dict) -> dict:
 
 def load_snapshots() -> dict:
     """Keep trend history when a cloud runner starts from a clean checkout."""
-    local = load_json(SNAPSHOT_PATH, {})
-    if local.get("snapshots"):
-        return local
-    public = load_json(PUBLIC_DATA_PATH, {})
-    return {"schema": 1, "snapshots": public.get("snapshots") or []}
+    merged = {}
+    for source in (load_json(PUBLIC_DATA_PATH, {}), load_json(SNAPSHOT_PATH, {})):
+        for snapshot in source.get("snapshots", []):
+            date = snapshot["date"]
+            if date not in merged or snapshot.get("generated_at", "") > merged[date].get("generated_at", ""):
+                merged[date] = snapshot
+    return {"schema": 1, "snapshots": [merged[date] for date in sorted(merged)]}
 
 
 def classify_review(text: str) -> list[str]:
@@ -159,20 +193,21 @@ def collect_reviews(app_id: int, target: int) -> tuple[list[dict], dict]:
     summary: dict = {}
 
     while len(reviews) < target:
-        params = urllib.parse.urlencode(
+        params = urllib.parse.urlencode({"input_json": json.dumps(
             {
-                "json": 1,
-                "filter": "recent",
-                "language": "all",
-                "purchase_type": "all",
+                "appid": app_id,
+                "filter": 1,
+                "languages": ["all"],
+                "review_type": 0,
+                "purchase_type": 1,
                 "num_per_page": 100,
                 "cursor": cursor,
-                "filter_offtopic_activity": 0,
+                "filter_offtopic_activity": False,
             }
-        )
-        payload = request_json(f"https://store.steampowered.com/appreviews/{app_id}?{params}")
-        if payload.get("success") != 1:
-            raise RuntimeError(f"Steam returned an unsuccessful response for {app_id}")
+        )})
+        payload = request_json(f"{REVIEWS_API}?{params}").get("response", {})
+        if not isinstance(payload.get("reviews"), list):
+            raise RuntimeError(f"Steam returned no review list for {app_id}")
         if not summary:
             summary = payload.get("query_summary") or {}
 
@@ -209,9 +244,10 @@ def collect_reviews(app_id: int, target: int) -> tuple[list[dict], dict]:
             if len(reviews) >= target:
                 break
 
-        cursor = payload.get("cursor") or ""
-        if not cursor:
+        next_cursor = payload.get("cursor") or ""
+        if not next_cursor or next_cursor == cursor:
             break
+        cursor = next_cursor
         print(f"  {app_id}: {len(reviews)}/{target}")
         time.sleep(0.45)
 
@@ -221,7 +257,9 @@ def collect_reviews(app_id: int, target: int) -> tuple[list[dict], dict]:
 def download_header(game: dict) -> str:
     filename = f"{game['slug']}.jpg"
     destination = ASSET_DIR / filename
-    url = f"https://cdn.akamai.steamstatic.com/steam/apps/{game['app_id']}/header.jpg"
+    if destination.is_file() and destination.stat().st_size > 0:
+        return f"assets/{filename}"
+    url = f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{game['app_id']}/header.jpg"
     request = urllib.request.Request(url, headers={"User-Agent": "SteamLens/0.1"})
     with urllib.request.urlopen(request, timeout=25) as response:
         destination.write_bytes(response.read())
@@ -232,12 +270,12 @@ def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     ASSET_DIR.mkdir(parents=True, exist_ok=True)
     generated_at = datetime.now(timezone.utc).isoformat()
-    snapshot_date = datetime.now().astimezone().date().isoformat()
+    snapshot_date = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
     store = load_json(STORE_PATH, {"schema": 1, "games": {}})
     snapshots = load_snapshots()
     result = {
         "generated_at": generated_at,
-        "source": "Steam public user reviews endpoint",
+        "source": "Steam IUserReviewsService/GetAppReviews/v1 (anonymous public reviews)",
         "sample_strategy": "Latest 500 public reviews per game, all languages, off-topic activity included",
         "topic_rules": [{key: value for key, value in rule.items() if key != "words"} for rule in TOPIC_RULES],
         "games": [],
@@ -247,6 +285,8 @@ def main() -> None:
     for game in GAMES:
         print(f"Collecting {game['name']}...")
         reviews, summary = collect_reviews(game["app_id"], TARGET_COUNT)
+        if len(reviews) < 450:
+            raise RuntimeError(f"Insufficient fresh reviews for {game['name']}: {len(reviews)}; keeping published data unchanged")
         entry = dict(game)
         entry["image"] = download_header(game)
         entry["query_summary"] = summary
