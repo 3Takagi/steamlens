@@ -10,10 +10,10 @@
 
 ## 随机留出集结果
 
-- Accuracy：0.807
-- Macro F1：0.747
-- Positive F1：0.870
-- Majority baseline：0.740
+- Accuracy：0.855
+- Macro F1：0.678
+- Positive F1：0.917
+- Majority baseline：0.869
 
 ## 限制
 
